@@ -1,0 +1,159 @@
+# 系统配置中心
+system:
+  name: banner-marketing-system
+  version: 1.0.0
+
+# 限流配置 - 令牌桶
+rate-limit:
+  permits-per-second: 50000
+  max-burst: 100000
+  warmup-period-seconds: 10
+
+# 缓存配置
+cache:
+  local:
+    type: caffeine
+    max-size: 100000
+    expire-minutes: 5
+    protobuf-compression: true
+  redis:
+    host: ${REDIS_HOST:localhost}
+    port: ${REDIS_PORT:6379}
+    database: 0
+    timeout-ms: 2000
+    lettuce:
+      pool:
+        max-active: 100
+        max-idle: 50
+        min-idle: 10
+
+# Kafka配置
+kafka:
+  bootstrap-servers: ${KAFKA_SERVERS:localhost:9092}
+  consumer:
+    group-id: marketing-group
+    auto-offset-reset: earliest
+  producer:
+    acks: all
+    retries: 3
+    enable-idempotence: true
+
+# Banner预热配置
+banner:
+  preheat:
+    # 预热窗口配置（分钟）
+    # - 配置固定值：使用固定窗口（如30表示提前30分钟预热）
+    # - 不配置或为空：启用动态计算（根据即将生效banner数量自动调整）
+    window-minutes: 30
+    # 动态计算参数（当window-minutes未配置时生效）
+    dynamic:
+      base-minutes: 5           # 基础预热时间
+      io-buffer-per-1000: 1     # 每1000个banner增加的IO缓冲时间（分钟）
+      max-window-minutes: 60    # 最大预热窗口（防止过度预热）
+    # 定时预热频率（毫秒）
+    check-interval-ms: 60000    # 每分钟检查一次
+
+  # 【架构升级】懒唤醒配置
+  lazy-activate:
+    enabled: true              # 懒唤醒开关
+    # 职责：查询时触发upcoming→active转换
+    # 优势：无窗口期，即时生效
+    # 惊群防护：Lua脚本内置，只有第一个请求执行升级
+
+  # 【架构升级】Banner清理配置
+  cleaner:
+    enabled: true              # 清理者开关
+    cron: "0 */30 * * * ?"     # 每30分钟执行（清理过期+僵尸）
+    expire-hours: 2            # 僵尸判定：超过2小时未唤醒
+    scan-count: 100            # SCAN每次扫描数量
+
+# 【已删除】BannerSyncScheduler相关配置
+# 版本同步和过期清理已由BannerPreheatService和BannerCleanerScheduler覆盖
+
+# 定时任务配置
+scheduler:
+  preload:
+    cron: "0 0 0 * * ?"  # 每天零点
+
+# RoaringBitmap配置
+roaring-bitmap:
+  enabled: true
+  buffer-size: 8192
+
+# Protobuf配置
+protobuf:
+  enabled: true
+
+# 数仓配置 (Doris)
+doris:
+  jdbc-url: ${DORIS_JDBC_URL:jdbc:mysql://localhost:9030}
+  username: ${DORIS_USER:root}
+  password: ${DORIS_PASSWORD:}
+  driver-class-name: com.mysql.cj.jdbc.Driver
+
+# 降级配置
+degrade:
+  default-banner-ids: [1, 2, 3]  # 默认展示banner
+
+# 新限流器配置 (本地池+Redis令牌库) - 30W QPS标准
+rate-limiter:
+  enabled: true                      # 限流器总开关
+  fail-open: true                    # Redis故障时是否放行
+  alert-enabled: true                # 强告警开关
+
+  # 全局令牌桶配置 (Redis DB1) - 30W QPS标准
+  global:
+    capacity: 600000                 # 桶容量 (2秒缓冲)
+    rate: 600000                     # 每秒填充速率
+    batch-size: 30000                # 每次批量预取令牌数 (30W/10)
+    low-water-mark: 3000             # 低水位线 (10%)
+    refill-interval-ms: 100            # 后台补货周期(毫秒) - 10次/秒
+    redis-key: "rate_limit:global"   # Redis全局桶Key
+    key-ttl-seconds: 30              # Key过期时间
+
+  # 单用户限流配置 (本地Caffeine)
+  user:
+    enabled: true                    # 单用户限流开关
+    window-seconds: 5                # 时间窗口
+    max-requests-per-window: 500     # 窗口内最大请求数
+    cache-max-size: 100000           # Caffeine最大缓存用户数
+    cache-expire-seconds: 5          # 缓存过期时间
+
+  # 布隆过滤器配置 (Guava)
+  bloom:
+    enabled: true                    # 布隆过滤器开关
+    expected-insertions: 10000000    # 预期用户数(千万级)
+    fpp: 0.01                        # 误判率(1%)
+    refresh-interval-minutes: 5      # 全量重建间隔
+    incremental-update: true         # 启用增量更新
+
+  # Redis限流专用配置 (DB1)
+  redis:
+    database: 1                      # 限流数据使用DB1
+    host: ${RATE_LIMITER_REDIS_HOST:${REDIS_HOST:localhost}}
+    port: ${RATE_LIMITER_REDIS_PORT:${REDIS_PORT:6379}}
+    password: ${RATE_LIMITER_REDIS_PASSWORD:${REDIS_PASSWORD:}}
+    connection-pool:
+      max-active: 20
+      max-idle: 10
+      min-idle: 2
+      max-wait: 500
+
+  # 补货线程池配置
+  refill-executor:
+    core-pool-size: 1
+    max-pool-size: 1
+    queue-capacity: 10
+    thread-name-prefix: "rate-limiter-refiller"
+
+  # 监控与埋点
+  metrics:
+    enabled: true
+    log-rejected: true
+    log-sample-rate: 0.01
+
+  # 紧急补货配置
+  emergency:
+    enabled: true
+    retry-times: 3
+    retry-interval-ms: 10
